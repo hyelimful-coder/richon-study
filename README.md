@@ -47,7 +47,7 @@ https://deploy.workers.cloudflare.com/?url=https://github.com/깃허브아이디
 4. 3~5분 기다리면 `https://econ-club.○○○.workers.dev` 주소가 나와요. 이게 우리 사이트 주소예요.
 
 ### 5. 관리자 계정 만들기 (설치 직후 바로)
-사이트 주소를 열면 **처음 설정** 화면이 나와요. 이름, 아이디, 비밀번호를 넣으면 관리자 계정이 만들어지고, 첫 지표 데이터를 받기 시작해요.
+사이트 주소를 열면 **처음 설정** 화면이 나와요. 이름, 아이디, 비밀번호를 넣으면 관리자 계정이 만들어져요. 이어서 나오는 관리 화면에서 **지금 업데이트**를 눌러 첫 지표 데이터를 받아 주세요. 그 뒤로는 매시 정각에 자동으로 받아요.
 
 > 처음 설정은 맨 처음 들어온 사람이 하게 돼요. 설치가 끝나면 주소를 공유하기 전에 바로 해 주세요.
 
@@ -73,7 +73,7 @@ https://deploy.workers.cloudflare.com/?url=https://github.com/깃허브아이디
 dash.cloudflare.com → Storage & Databases → D1 → `econ-club-db` → Console에 아래 한 줄을 넣고 Execute를 눌러요. 비밀번호는 `econ1234` 로 바뀌어요. 로그인한 뒤 바로 바꿔 주세요.
 
 ```
-UPDATE users SET pw_salt = 'reset', pw_hash = 'ecad9359daab982c3643d25dc7a54893ff5415b7a9d9a3a04cb5a08476b7823d' WHERE username = '관리자아이디';
+UPDATE users SET pw_salt = 'reset', pw_hash = 'v2$7db8e94f0a3eb90793b2431443ce225f97957113c33943b7e106f02c9bac4a0c' WHERE username = '관리자아이디';
 ```
 
 그다음 사이트의 로그인 화면에서 아이디와 `econ1234` 로 들어가요.

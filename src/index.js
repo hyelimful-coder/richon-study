@@ -65,15 +65,30 @@ function multiline(s) {
 }
 
 // ───────── 비밀번호 / 세션 ─────────
-async function hashPassword(pw, saltHex) {
+// 무료 요금제의 CPU 시간 제한(요청당 10ms)에 맞춰 반복 횟수를 정했어요.
+// 예전 방식(10만 회)으로 저장된 비밀번호도 로그인되고, 로그인할 때 새 방식으로 바뀌어요.
+const PW_ITER = 10000;
+async function hashPassword(pw, saltHex, iterations = PW_ITER) {
   const salt = saltHex || randHex(16);
   const key = await crypto.subtle.importKey("raw", enc.encode(pw), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations: 100000 },
+    { name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations },
     key,
     256
   );
   return { hash: hex(bits), salt };
+}
+async function makeHash(pw) {
+  const { hash, salt } = await hashPassword(pw);
+  return { hash: "v2$" + hash, salt };
+}
+async function verifyPassword(pw, row) {
+  if (row.pw_hash.startsWith("v2$")) {
+    const { hash } = await hashPassword(pw, row.pw_salt);
+    return { ok: safeEqual("v2$" + hash, row.pw_hash), legacy: false };
+  }
+  const { hash } = await hashPassword(pw, row.pw_salt, 100000);
+  return { ok: safeEqual(hash, row.pw_hash), legacy: true };
 }
 function safeEqual(a, b) {
   if (a.length !== b.length) return false;
@@ -146,9 +161,8 @@ async function setMeta(env, key, value) {
 }
 
 // ───────── 데이터 수집 ─────────
-async function fetchMarket(env, m) {
-  const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM quotes WHERE key = ?").bind(m.key).first();
-  const range = (cnt?.n ?? 0) < 20 ? "6mo" : "1mo"; // 처음엔 6개월치를 채워 넣어요
+async function fetchMarket(env, m, have = 0) {
+  const range = have < 20 ? "6mo" : "1mo"; // 처음엔 6개월치를 채워 넣어요
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(m.sym)}?range=${range}&interval=1d`;
   const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (econ-club)", Accept: "application/json" } });
   if (!res.ok) throw new Error(`${m.name}: HTTP ${res.status}`);
@@ -206,9 +220,12 @@ async function fetchBls(env) {
 async function updateAll(env, force = false) {
   await ensureSchema(env);
   const log = [];
+  // 무료 요금제는 한 번 실행에 외부 요청·DB 조회를 합쳐 50번까지라서 조회 수를 줄여 둬요
+  const { results: counts } = await env.DB.prepare("SELECT key, COUNT(*) AS n FROM quotes GROUP BY key").all();
+  const have = Object.fromEntries(counts.map((r) => [r.key, r.n]));
   for (const m of MARKETS) {
     try {
-      const n = await fetchMarket(env, m);
+      const n = await fetchMarket(env, m, have[m.key] || 0);
       log.push(`✔ ${m.name} (${n}일치)`);
     } catch (e) {
       log.push(`✕ ${e.message}`);
@@ -471,7 +488,7 @@ async function homePage(env, user) {
   const pcount = Object.fromEntries(pc.map((r) => [r.ind_key, r.n]));
   return page(
     "홈",
-    `<div class="split"><section><div class="row"><h1>오늘의 지표</h1><span class="spacer"></span><span class="meta">${updated ? `업데이트 ${esc(kstTime(updated))}` : "첫 데이터를 받는 중이에요. 잠시 후 새로고침해 주세요."}</span></div>
+    `<div class="split"><section><div class="row"><h1>오늘의 지표</h1><span class="spacer"></span><span class="meta">${updated ? `업데이트 ${esc(kstTime(updated))}` : "아직 지표 데이터가 없어요. 매시 정각에 자동으로 받아요."}</span></div>
     <div class="meta" style="margin:-6px 0 8px">지표를 누르면 추이와 관련 글을 보고, 그 지표로 글을 쓸 수 있어요.</div>
     <div class="grid">${markets.map((m) => marketCard(m, pcount[m.key])).join("")}${macro.map((x) => macroCard(x, pcount[x.key])).join("")}</div>
     </section><section><div class="row top-gap"><h2 style="margin:0">최근 글</h2><span class="spacer"></span><a class="btn sub" href="/new?type=indicator">+ 지표 이야기</a><a class="btn" href="/new">+ 기사 공유</a></div>
@@ -834,14 +851,13 @@ async function handle(req, env, ctx) {
       const pw = String(f.get("pw") || "");
       if (!name || !validUsername(username)) return setupPage("이름과 아이디(영어·숫자 3~20자)를 확인해 주세요.");
       if (pw.length < 6 || pw !== f.get("pw2")) return setupPage("비밀번호가 6자 미만이거나 두 번 입력한 값이 달라요.");
-      const { hash, salt } = await hashPassword(pw);
+      const { hash, salt } = await makeHash(pw);
       await env.DB.prepare("INSERT INTO users (username, name, pw_hash, pw_salt, is_admin, created_at) VALUES (?, ?, ?, ?, 1, ?)")
         .bind(username, name, hash, salt, nowIso())
         .run();
       const u = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username).first();
       const cookie = await createSession(env, u.id);
-      ctx.waitUntil(updateAll(env, true)); // 첫 지표 데이터 받기
-      return redirect("/admin", { "Set-Cookie": cookie });
+      return redirect("/admin?first=1", { "Set-Cookie": cookie });
     }
     return path === "/setup" ? setupPage() : redirect("/setup");
   }
@@ -852,10 +868,16 @@ async function handle(req, env, ctx) {
     const pw = String(f.get("pw") || "");
     const u = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind(username).first();
     if (u) {
-      const { hash } = await hashPassword(pw, u.pw_salt);
-      if (safeEqual(hash, u.pw_hash)) return redirect("/", { "Set-Cookie": await createSession(env, u.id) });
+      const v = await verifyPassword(pw, u);
+      if (v.ok) {
+        if (v.legacy) {
+          const n = await makeHash(pw);
+          await env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(n.hash, n.salt, u.id).run();
+        }
+        return redirect("/", { "Set-Cookie": await createSession(env, u.id) });
+      }
     } else {
-      await hashPassword(pw); // 아이디 존재 여부가 응답 시간으로 드러나지 않게
+      await makeHash(pw); // 아이디 존재 여부가 응답 시간으로 드러나지 않게
     }
     return loginPage("아이디 또는 비밀번호가 맞지 않아요.");
   }
@@ -871,9 +893,6 @@ async function handle(req, env, ctx) {
   }
 
   if (path === "/" && method === "GET") {
-    // 데이터가 오래됐으면(2시간 넘게) 뒤에서 한 번 새로 받아요
-    const updated = await getMeta(env, "updated_at");
-    if (!updated || Date.now() - Date.parse(updated) > 2 * 3600 * 1000) ctx.waitUntil(updateAll(env));
     return homePage(env, user);
   }
   if (path === "/new" && method === "GET") return newPage(user, "", { type: url.searchParams.get("type"), ind_key: url.searchParams.get("ind") });
@@ -945,11 +964,10 @@ async function handle(req, env, ctx) {
   if (path === "/me/password" && method === "POST") {
     const f = await req.formData();
     const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
-    const { hash } = await hashPassword(String(f.get("old") || ""), u.pw_salt);
-    if (!safeEqual(hash, u.pw_hash)) return mePage(user, "지금 비밀번호가 맞지 않아요.");
+    if (!(await verifyPassword(String(f.get("old") || ""), u)).ok) return mePage(user, "지금 비밀번호가 맞지 않아요.");
     const pw = String(f.get("pw") || "");
     if (pw.length < 6 || pw !== f.get("pw2")) return mePage(user, "새 비밀번호가 6자 미만이거나 두 번 입력한 값이 달라요.");
-    const n = await hashPassword(pw);
+    const n = await makeHash(pw);
     await env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(n.hash, n.salt, user.id).run();
     return mePage(user, "", "비밀번호를 바꿨어요.");
   }
@@ -957,7 +975,11 @@ async function handle(req, env, ctx) {
   // 관리자 전용
   if (path.startsWith("/admin")) {
     if (!user.is_admin) return redirect("/");
-    if (path === "/admin" && method === "GET") return adminPage(env, user);
+    if (path === "/admin" && method === "GET") {
+      if (url.searchParams.get("first")) return adminPage(env, user, "", "관리자 계정을 만들었어요. 아래 '지금 업데이트'를 눌러 첫 지표 데이터를 받아 주세요.");
+      const done = url.searchParams.get("updated");
+      return adminPage(env, user, "", done != null ? `업데이트 완료: ${done}개 성공` : "");
+    }
     if (method !== "POST") return redirect("/admin");
     const f = await req.formData();
     if (path === "/admin/users") {
@@ -968,7 +990,7 @@ async function handle(req, env, ctx) {
       if (pw.length < 6) return adminPage(env, user, "비밀번호는 6자 이상이어야 해요.");
       const dup = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username).first();
       if (dup) return adminPage(env, user, "이미 있는 아이디예요.");
-      const { hash, salt } = await hashPassword(pw);
+      const { hash, salt } = await makeHash(pw);
       await env.DB.prepare("INSERT INTO users (username, name, pw_hash, pw_salt, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)")
         .bind(username, name, hash, salt, f.get("is_admin") ? 1 : 0, nowIso())
         .run();
@@ -978,7 +1000,7 @@ async function handle(req, env, ctx) {
       const id = Number(f.get("id"));
       const pw = String(f.get("pw") || "");
       if (pw.length < 6) return adminPage(env, user, "비밀번호는 6자 이상이어야 해요.");
-      const { hash, salt } = await hashPassword(pw);
+      const { hash, salt } = await makeHash(pw);
       await env.DB.batch([
         env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(hash, salt, id),
         env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
@@ -996,7 +1018,7 @@ async function handle(req, env, ctx) {
     }
     if (path === "/admin/refresh") {
       const log = await updateAll(env, true);
-      return adminPage(env, user, "", `업데이트 완료: ${log.filter((l) => l.startsWith("✔")).length}개 성공`);
+      return redirect(`/admin?updated=${log.filter((l) => l.startsWith("✔")).length}`);
     }
     return redirect("/admin");
   }
