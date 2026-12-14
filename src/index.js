@@ -145,8 +145,8 @@ async function ensureSchema(env) {
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_articles_created ON articles(created_at)`),
   ]);
   // 지표 글 기능용 칸 (이미 있으면 그냥 넘어가요)
-  for (const col of ["kind TEXT NOT NULL DEFAULT 'article'", "ind_key TEXT", "ind_snapshot TEXT"]) {
-    try { await env.DB.prepare(`ALTER TABLE articles ADD COLUMN ${col}`).run(); } catch {}
+  for (const [t, col] of [["articles", "kind TEXT NOT NULL DEFAULT 'article'"], ["articles", "ind_key TEXT"], ["articles", "ind_snapshot TEXT"], ["articles", "updated_at TEXT"], ["comments", "updated_at TEXT"]]) {
+    try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${col}`).run(); } catch {}
   }
   schemaReady = true;
 }
@@ -413,7 +413,10 @@ textarea{min-height:90px;resize:vertical}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
 .scroll{overflow-x:auto}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.spacer{flex:1}
 .day{font-size:13px;color:var(--muted);margin:18px 0 6px;font-weight:600}
-pre{white-space:pre-wrap;font-size:13px}.top-gap{margin-top:24px}.pc{display:none}
+pre{white-space:pre-wrap;font-size:13px}
+.mtable{padding:0}.mtable table{font-variant-numeric:tabular-nums}.mtable td.mk{line-height:1.3;padding:6px 10px}
+.pc-chg{display:block;font-size:11px;color:var(--muted)}.pc-chg.up{color:var(--up)}.pc-chg.down{color:var(--down)}
+.mtable th:first-child,.mtable td:first-child{position:sticky;left:0;background:var(--card);z-index:1;border-right:1px solid var(--line)}.top-gap{margin-top:24px}.pc{display:none}
 @media (min-width:1000px){
   .nav,main{max-width:1240px}main{padding:24px}
   .split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px;align-items:start}
@@ -517,16 +520,17 @@ async function articlePage(env, user, id, msg = "") {
     a.title,
     `<div class="split art-split"><section><div class="card">
       <div class="t" style="font-size:18px;font-weight:700">${esc(a.title)}</div>
-      <div class="meta">${esc(a.author)} · ${esc(kstTime(a.created_at))}</div>
+      <div class="meta">${esc(a.author)} · ${esc(kstTime(a.created_at))}${a.updated_at ? ` · 수정됨 ${esc(kstTime(a.updated_at))}` : ""}</div>
       ${a.kind === "indicator" ? `<p><a class="tag" href="/i/${esc(a.ind_key)}">📈 ${esc(indName(a.ind_key))}</a><span class="meta">글 쓸 때: ${esc(a.ind_snapshot || "-")}</span></p>` : ""}
       ${a.url ? `<p><a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">🔗 ${a.kind === "indicator" ? "참고 링크" : "기사 원문 열기"} (${esc(host)})</a></p>` : ""}
       ${a.summary ? `<label>기사 요약</label><div>${multiline(a.summary)}</div>` : ""}
       ${a.opinion ? (a.kind === "indicator" ? `<div class="box-op" style="margin-top:10px">${multiline(a.opinion)}</div>` : `<label>${esc(a.author)}의 의견</label><div class="box-op">${multiline(a.opinion)}</div>`) : ""}
-      ${canEdit ? `<form class="inline" method="post" action="/a/${a.id}/delete" onsubmit="return confirm('이 글과 댓글을 모두 지울까요?')"><button class="btn danger" style="margin-top:12px">글 삭제</button></form>` : ""}
+      ${canEdit ? `<div class="row" style="margin-top:12px">${user.id === a.user_id ? `<a class="btn danger" style="color:var(--brand)" href="/a/${a.id}/edit">글 수정</a>` : ""}<form class="inline" method="post" action="/a/${a.id}/delete" onsubmit="return confirm('이 글과 댓글을 모두 지울까요?')"><button class="btn danger">글 삭제</button></form></div>` : ""}
     </div>
     </section><section><h2 class="cmt-h">의견 ${cs.length}개</h2>
     <div class="card">${cs.length ? cs.map((c) => `<div class="comment">
-        <div class="row"><b>${esc(c.author)}</b><span class="meta">${esc(kstTime(c.created_at))}</span><span class="spacer"></span>
+        <div class="row"><b>${esc(c.author)}</b><span class="meta">${esc(kstTime(c.created_at))}${c.updated_at ? " · 수정됨" : ""}</span><span class="spacer"></span>
+        ${user.id === c.user_id ? `<a class="btn danger" style="color:var(--brand)" href="/c/${c.id}/edit">수정</a>` : ""}
         ${user.is_admin || user.id === c.user_id ? `<form class="inline" method="post" action="/c/${c.id}/delete" onsubmit="return confirm('댓글을 지울까요?')"><button class="btn danger">삭제</button></form>` : ""}</div>
         <div>${multiline(c.body)}</div></div>`).join("") : `<div class="meta">첫 의견을 남겨 보세요.</div>`}
     </div>
@@ -539,27 +543,40 @@ async function articlePage(env, user, id, msg = "") {
   );
 }
 
-function newPage(user, msg = "", v = {}) {
+function newPage(user, msg = "", v = {}, editId = null) {
   const ind = v.type === "indicator";
-  const tabs = `<div class="tabs"><a href="/new" class="${ind ? "" : "on"}">📰 기사 공유</a><a href="/new?type=indicator" class="${ind ? "on" : ""}">📈 지표 이야기</a></div>`;
+  const tabs = editId ? "" : `<div class="tabs"><a href="/new" class="${ind ? "" : "on"}">📰 기사 공유</a><a href="/new?type=indicator" class="${ind ? "on" : ""}">📈 지표 이야기</a></div>`;
   const form = ind
     ? `<input type="hidden" name="type" value="indicator">
       <label>어떤 지표인가요? *</label>
-      <select name="ind_key" required>${ALL_INDS.map((i) => `<option value="${i.key}" ${i.key === v.ind_key ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select>
+      ${editId ? `<input type="hidden" name="ind_key" value="${esc(v.ind_key)}"><div class="tag" style="font-size:14px">📈 ${esc(indName(v.ind_key))}</div>` : `<select name="ind_key" required>${ALL_INDS.map((i) => `<option value="${i.key}" ${i.key === v.ind_key ? "selected" : ""}>${esc(i.name)}</option>`).join("")}</select>`}
       <label>제목 *</label><input name="title" required maxlength="200" placeholder="예) 달러/원 1,450 돌파, 어디까지 갈까?" value="${esc(v.title)}">
       <label>내용 *</label><textarea name="opinion" required maxlength="5000" style="min-height:140px" placeholder="눈에 띈 움직임, 이유, 앞으로 볼 점 등">${esc(v.opinion)}</textarea>
       <label>참고 링크 (선택)</label><input name="url" type="url" placeholder="https://..." value="${esc(v.url)}">
-      <p class="meta">글을 올리면 지금 지표 값이 같이 기록돼요.</p>`
+      <p class="meta">${editId ? "글 쓸 때 기록된 지표 값은 바뀌지 않아요." : "글을 올리면 지금 지표 값이 같이 기록돼요."}</p>`
     : `<label>기사 주소 (URL) *</label><input name="url" type="url" required placeholder="https://..." value="${esc(v.url)}">
       <label>제목 (비워 두면 자동으로 가져와요)</label><input name="title" maxlength="200" value="${esc(v.title)}">
       <label>기사 요약</label><textarea name="summary" maxlength="5000" placeholder="핵심 내용을 2~3줄로">${esc(v.summary)}</textarea>
       <label>내 의견</label><textarea name="opinion" maxlength="5000" placeholder="이 기사를 어떻게 보세요?">${esc(v.opinion)}</textarea>`;
   return page(
-    "글쓰기",
-    `<h1>글쓰기</h1>${tabs}
-    <form method="post" action="/articles" class="card">
+    editId ? "글 수정" : "글쓰기",
+    `<h1>${editId ? "글 수정" : "글쓰기"}</h1>${tabs}
+    <form method="post" action="${editId ? `/a/${editId}/edit` : "/articles"}" class="card">
       ${msg ? `<div class="err">${esc(msg)}</div>` : ""}${form}
-      <div style="margin-top:12px;text-align:right"><button class="btn">올리기</button></div>
+      <div class="row" style="margin-top:12px">${editId ? `<a class="btn sub" href="/a/${editId}">취소</a>` : ""}<span class="spacer"></span><button class="btn">${editId ? "저장" : "올리기"}</button></div>
+    </form>`,
+    user
+  );
+}
+
+function commentEditPage(user, c, msg = "") {
+  return page(
+    "댓글 수정",
+    `<h1>댓글 수정</h1>
+    <form method="post" action="/c/${c.id}/edit" class="card">
+      ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
+      <textarea name="body" required maxlength="3000" style="min-height:140px">${esc(c.body)}</textarea>
+      <div class="row" style="margin-top:12px"><a class="btn sub" href="/a/${c.article_id}">취소</a><span class="spacer"></span><button class="btn">저장</button></div>
     </form>`,
     user
   );
@@ -693,8 +710,22 @@ async function marketsPage(env, user) {
   ).all();
   const dates = [...new Set(results.map((r) => r.date))].sort().reverse().slice(0, 30);
   const val = new Map(results.map((r) => [`${r.key}|${r.date}`, r.value]));
-  const table = `<div class="card scroll"><table><tr><th>날짜</th>${MARKETS.map((m) => `<th>${esc(m.name)}</th>`).join("")}</tr>
-    ${dates.map((d) => `<tr><td>${d}</td>${MARKETS.map((m) => `<td>${val.has(`${m.key}|${d}`) ? fmtNum(val.get(`${m.key}|${d}`), m.digits) : "-"}</td>`).join("")}</tr>`).join("")}
+  // 지표마다 바로 전 거래일과 비교한 등락률 (나라별 휴일이 달라서 지표별로 따로 계산해요)
+  const pct = new Map();
+  for (const m of MARKETS) {
+    const rows = results.filter((r) => r.key === m.key).sort((x, y) => (x.date < y.date ? -1 : 1));
+    for (let i = 1; i < rows.length; i++) pct.set(`${m.key}|${rows[i].date}`, (rows[i].value / rows[i - 1].value - 1) * 100);
+  }
+  const dow = (d) => "일월화수목금토"[new Date(d + "T00:00:00Z").getUTCDay()];
+  const cell = (m, d) => {
+    const k = `${m.key}|${d}`;
+    if (!val.has(k)) return `<td class="mk">-</td>`;
+    const p = pct.get(k);
+    const chg = p == null ? "" : `<span class="pc-chg ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲" : p < 0 ? "▼" : ""}${Math.abs(p).toFixed(2)}%</span>`;
+    return `<td class="mk">${fmtNum(val.get(k), m.digits)}${chg}</td>`;
+  };
+  const table = `<div class="card scroll mtable"><table><tr><th>날짜</th>${MARKETS.map((m) => `<th>${esc(m.name)}</th>`).join("")}</tr>
+    ${dates.map((d) => `<tr><td>${d.slice(5)} (${dow(d)})</td>${MARKETS.map((m) => cell(m, d)).join("")}</tr>`).join("")}
   </table></div>`;
 
   const nsa = await macroRows(env, BLS_SERIES.CPI_NSA, 26);
@@ -718,7 +749,7 @@ async function marketsPage(env, user) {
   </table></div>`;
   return page(
     "지표 기록",
-    `<h1>지표 기록</h1><h2>시장 지표 (최근 30일, 종가 기준)</h2>${table}
+    `<h1>지표 기록</h1><h2>시장 지표 (최근 30일, 종가 기준)</h2><p class="meta" style="margin-top:-6px">아래 작은 숫자는 바로 전 거래일보다 오르고(▲) 내린(▼) 비율이에요. 표는 옆으로 밀어서 볼 수 있어요.</p>${table}
      <h2>미국 경제지표 (BLS 발표)</h2>${macroTable}
      <p class="meta">시장 지표는 매시 정각, 미국 지표는 12시간마다 자동으로 받아와요. 무료 데이터라 실시간보다 늦을 수 있어요.</p>`,
     user,
@@ -938,6 +969,41 @@ async function handle(req, env, ctx) {
       .bind(id, user.id, body.slice(0, 3000), nowIso())
       .run();
     return redirect(`/a/${id}#c`);
+  }
+  if ((m = path.match(/^\/a\/(\d+)\/edit$/))) {
+    const id = Number(m[1]);
+    const a = await env.DB.prepare("SELECT * FROM articles WHERE id = ?").bind(id).first();
+    if (!a || a.user_id !== user.id) return redirect(a ? `/a/${id}` : "/");
+    const type = a.kind === "indicator" ? "indicator" : "";
+    if (method === "GET") return newPage(user, "", { ...a, type }, id);
+    const f = await req.formData();
+    const v = {
+      type, ind_key: a.ind_key,
+      url: String(f.get("url") || "").trim(),
+      title: String(f.get("title") || "").trim(),
+      summary: String(f.get("summary") || "").trim(),
+      opinion: String(f.get("opinion") || "").trim(),
+    };
+    if (type === "indicator") {
+      if (!v.title || !v.opinion) return newPage(user, "제목과 내용을 써 주세요.", v, id);
+      if (v.url && !isHttpUrl(v.url)) return newPage(user, "참고 링크는 http:// 또는 https://로 시작해야 해요.", v, id);
+    } else {
+      if (!isHttpUrl(v.url)) return newPage(user, "기사 주소(http:// 또는 https://로 시작)를 확인해 주세요.", v, id);
+      if (!v.title) v.title = (v.url === a.url ? a.title : await fetchTitle(v.url)) || v.url;
+    }
+    await env.DB.prepare("UPDATE articles SET url = ?, title = ?, summary = ?, opinion = ?, updated_at = ? WHERE id = ?")
+      .bind(v.url, v.title.slice(0, 200), v.summary.slice(0, 5000), v.opinion.slice(0, 5000), nowIso(), id)
+      .run();
+    return redirect(`/a/${id}`);
+  }
+  if ((m = path.match(/^\/c\/(\d+)\/edit$/))) {
+    const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(Number(m[1])).first();
+    if (!c || c.user_id !== user.id) return redirect(c ? `/a/${c.article_id}` : "/");
+    if (method === "GET") return commentEditPage(user, c);
+    const body = String((await req.formData()).get("body") || "").trim();
+    if (!body) return commentEditPage(user, c, "내용을 입력해 주세요.");
+    await env.DB.prepare("UPDATE comments SET body = ?, updated_at = ? WHERE id = ?").bind(body.slice(0, 3000), nowIso(), c.id).run();
+    return redirect(`/a/${c.article_id}`);
   }
   if ((m = path.match(/^\/a\/(\d+)\/delete$/)) && method === "POST") {
     const id = Number(m[1]);
