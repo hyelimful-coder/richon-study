@@ -1,0 +1,13 @@
+{
+  "name": "richon-study",
+  "version": "1.0.0",
+  "private": true,
+  "description": "리치온 경제 스터디: 지수 자동 수집 + 기사 공유 + 댓글",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
