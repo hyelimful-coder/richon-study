@@ -1,6 +1,8 @@
 // 리치온 경제 스터디 — Cloudflare Workers + D1
 // 지수 자동 수집(매시 정각) · 기사 공유 · 댓글 · 기록 보관 · 멤버 전용 로그인
 
+import { ICON_192, ICON_512, ICON_180, BADGE_96 } from "./icons.js";
+
 const SITE_NAME = "리치온 경제 스터디";
 
 // ───────── 지표 목록 ─────────
@@ -112,7 +114,7 @@ async function currentUser(req, env) {
   const token = getCookie(req, "sid");
   if (!token) return null;
   const row = await env.DB.prepare(
-    "SELECT u.id, u.username, u.name, u.is_admin, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?"
+    "SELECT u.id, u.username, u.name, u.is_admin, u.created_at, u.notify_posts, u.notify_comments, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?"
   )
     .bind(token)
     .first();
@@ -143,9 +145,17 @@ async function ensureSchema(env) {
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_comments_article ON comments(article_id)`),
     env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_articles_created ON articles(created_at)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, title TEXT NOT NULL, created_by INTEGER, created_at TEXT NOT NULL)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS reactions (
+      kind TEXT NOT NULL, target_id INTEGER NOT NULL, user_id INTEGER NOT NULL, emoji TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY (kind, target_id, user_id, emoji))`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS reads (user_id INTEGER NOT NULL, article_id INTEGER NOT NULL, PRIMARY KEY (user_id, article_id))`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS push_subs (
+      endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL)`),
   ]);
   // 지표 글 기능용 칸 (이미 있으면 그냥 넘어가요)
-  for (const [t, col] of [["articles", "kind TEXT NOT NULL DEFAULT 'article'"], ["articles", "ind_key TEXT"], ["articles", "ind_snapshot TEXT"], ["articles", "updated_at TEXT"], ["comments", "updated_at TEXT"]]) {
+  for (const [t, col] of [["articles", "kind TEXT NOT NULL DEFAULT 'article'"], ["articles", "ind_key TEXT"], ["articles", "ind_snapshot TEXT"], ["articles", "updated_at TEXT"], ["comments", "updated_at TEXT"], ["users", "notify_posts INTEGER NOT NULL DEFAULT 1"], ["users", "notify_comments INTEGER NOT NULL DEFAULT 1"]]) {
     try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${col}`).run(); } catch {}
   }
   schemaReady = true;
@@ -394,8 +404,20 @@ select{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;b
 .cal .n{font-size:12px;font-weight:600}.cal .sun .n{color:var(--up)}.cal .sat .n{color:var(--down)}
 .chip{display:block;font-size:10px;line-height:1.35;border-radius:4px;padding:1px 3px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chip .wide{display:none}@media (min-width:700px){.chip .wide{display:inline}}
+.reacts{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;align-items:center}.reacts.sm{margin-top:6px;gap:4px}
+.rx{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:15px;cursor:pointer;color:var(--text);display:inline-flex;gap:4px;align-items:center;font-family:inherit}
+.reacts.sm .rx{padding:1px 8px;font-size:13px}.rx.on{border-color:var(--brand);background:#e8efff}.rx .rn{font-size:12px;color:var(--muted)}.rx.on .rn{color:var(--brand);font-weight:700}
+.rx-more{display:inline-flex}.rx-more summary{list-style:none;cursor:pointer;font-size:13px;color:var(--muted);border:1px dashed var(--line);border-radius:999px;padding:1px 8px}.rx-more summary::-webkit-details-marker{display:none}.rx-more[open]{gap:4px}.rx-more[open] summary{display:none}
+@media (prefers-color-scheme:dark){.rx.on{background:#1e2a4a}}
+.nbadge{display:inline-block;background:var(--up);color:#fff;font-size:10px;font-weight:700;border-radius:999px;padding:0 5px;margin-left:3px;vertical-align:2px;line-height:16px}
+.notice{background:#e8efff;border:1px solid #c9d8ff;color:#1f3f99;border-radius:12px;padding:10px 14px;font-size:14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+@media (prefers-color-scheme:dark){.notice{background:#1e2a4a;border-color:#2c3c66;color:#c9d8ff}}
+.switch{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);font-size:15px;color:var(--text);margin:0}.switch:last-of-type{border-bottom:0}.switch input{width:20px;height:20px;flex:none}
+.new{display:inline-block;background:var(--up);color:#fff;font-size:10px;font-weight:700;border-radius:4px;padding:0 5px;margin-right:6px;vertical-align:1px}
+.chip.ev{background:#efe7ff;color:#6b3fc9;font-weight:600}.ev-card{border-left:4px solid #8b5cf6}
+.upcoming{display:flex;gap:8px;overflow-x:auto;margin:0 0 14px;padding-bottom:2px}.upcoming a{flex:none;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--text);white-space:nowrap}.upcoming .dd{color:#6b3fc9;font-weight:700;margin-right:4px}
 .chip.art{background:#e8efff;color:#2554c7}.chip.ind{background:#fff0e0;color:#b45309}
-@media (prefers-color-scheme:dark){.chip.art{background:#1e2a4a;color:#9db8ff}.chip.ind{background:#3a2a14;color:#f5b25a}}
+@media (prefers-color-scheme:dark){.chip.ev{background:#2d2250;color:#c4a8ff}.chip.art{background:#1e2a4a;color:#9db8ff}.chip.ind{background:#3a2a14;color:#f5b25a}}
 @media (min-width:700px){.cal a.d{min-height:96px;padding:5px}.chip{font-size:12px}}
 .ind-date{font-size:11px;color:var(--muted)}.spark{width:100%;height:32px;display:block;margin:4px 0}
 .list{display:flex;flex-direction:column;gap:10px}
@@ -423,7 +445,7 @@ pre{white-space:pre-wrap;font-size:13px}
   .split>section:last-child{position:sticky;top:76px;max-height:calc(100vh - 96px);overflow-y:auto;padding-right:4px}
   .split .top-gap{margin-top:8px}
   .art-split{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.art-split .cmt-h{margin-top:0}
-  .cal-split{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.cal-split h2{margin-top:0}
+  .cal-split{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.cal-split section>h2:first-child{margin-top:0}
   .grid{grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:12px}
   .cal a.d{min-height:112px}
   .pc{display:inline}
@@ -433,7 +455,7 @@ pre{white-space:pre-wrap;font-size:13px}
 function page(title, body, user, active = "") {
   const nav = user
     ? `<a class="logo" href="/">${SITE_NAME}</a>
-       <a href="/" class="${active === "home" ? "on" : ""}">홈</a>
+       <a href="/" class="${active === "home" ? "on" : ""}">홈${user.unread ? `<span class="nbadge">${user.unread > 99 ? "99+" : user.unread}</span>` : ""}</a>
        <a href="/calendar" class="${active === "calendar" ? "on" : ""}">달력</a>
        <a href="/archive" class="${active === "archive" ? "on" : ""}">기록</a>
        <a href="/markets" class="${active === "markets" ? "on" : ""}">지표</a>
@@ -443,10 +465,34 @@ function page(title, body, user, active = "") {
   return new Response(
     `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)} · ${SITE_NAME}</title>
-<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#2554c7"><style>${CSS}</style></head>
-<body><header><div class="nav">${nav}</div></header><main>${body}</main></body></html>`,
+<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#2554c7">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="리치온"><style>${CSS}</style></head>
+<body><header><div class="nav">${nav}</div></header><main>${body}</main>${user ? `<script>${clientJs(user.unread || 0)}</script>` : ""}</body></html>`,
     { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }
   );
+}
+// 모든 화면 공통 스크립트: 알림용 서비스워커 등록, 아이콘 숫자 배지, 반응 버튼
+function clientJs(unread) {
+  return `
+(function(){
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function(){});
+  try { if ("setAppBadge" in navigator) { ${unread} > 0 ? navigator.setAppBadge(${unread}) : navigator.clearAppBadge(); } } catch(e) {}
+  document.addEventListener("submit", function(e){
+    var f = e.target;
+    if (!f.classList || !f.classList.contains("rx-form")) return;
+    e.preventDefault();
+    var b = f.querySelector("button");
+    fetch("/react", { method: "POST", body: new FormData(f), headers: { "X-Requested-With": "fetch" } })
+      .then(function(r){ if (!r.ok) throw 0; return r.json(); })
+      .then(function(j){
+        b.classList.toggle("on", j.mine);
+        b.querySelector(".rn").textContent = j.n || "";
+        b.title = b.dataset.label + (j.names.length ? ": " + j.names.join(", ") : "");
+      })
+      .catch(function(){ f.submit(); });
+  });
+})();`;
 }
 const redirect = (to, headers = {}) => new Response(null, { status: 303, headers: { Location: to, ...headers } });
 
@@ -475,26 +521,228 @@ async function fetchTitle(url) {
   }
 }
 
+// ───────── 알림 (웹 푸시) ─────────
+// 표준 웹 푸시(RFC 8291 암호화 + RFC 8292 VAPID)를 외부 라이브러리 없이 구현했어요.
+// 서버 키는 처음 쓸 때 자동으로 만들어 DB에 저장해요. 따로 설정할 건 없어요.
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64u = (str) => {
+  const b = atob(str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+};
+const concatBytes = (...arrs) => {
+  const out = new Uint8Array(arrs.reduce((n, a) => n + a.length, 0));
+  let o = 0;
+  for (const a of arrs) { out.set(a, o); o += a.length; }
+  return out;
+};
+async function getVapid(env) {
+  let jwk = await getMeta(env, "vapid_jwk");
+  let pub = await getMeta(env, "vapid_pub");
+  if (!jwk || !pub) {
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    jwk = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.privateKey));
+    pub = b64u(await crypto.subtle.exportKey("raw", kp.publicKey));
+    await setMeta(env, "vapid_jwk", jwk);
+    await setMeta(env, "vapid_pub", pub);
+  }
+  const key = await crypto.subtle.importKey("jwk", JSON.parse(jwk), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  return { key, pub };
+}
+async function vapidHeader(vapid, endpoint, subject, cache) {
+  const aud = new URL(endpoint).origin;
+  if (cache[aud]) return cache[aud];
+  const head = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const body = b64u(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: subject })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, vapid.key, enc.encode(`${head}.${body}`));
+  return (cache[aud] = `vapid t=${head}.${body}.${b64u(sig)}, k=${vapid.pub}`);
+}
+async function hkdf(salt, ikm, info, bits) {
+  const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, k, bits));
+}
+// RFC 8291 (aes128gcm) 암호화
+async function encryptPush(sub, payload, eph) {
+  const uaPub = fromB64u(sub.p256dh);
+  const auth = fromB64u(sub.auth);
+  const uaKey = await crypto.subtle.importKey("raw", uaPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(auth, shared, concatBytes(enc.encode("WebPush: info\0"), uaPub, eph.pub), 256);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode("Content-Encoding: aes128gcm\0"), 128);
+  const nonce = await hkdf(salt, ikm, enc.encode("Content-Encoding: nonce\0"), 96);
+  const aes = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aes, concatBytes(payload, new Uint8Array([2]))));
+  const header = new Uint8Array(21 + eph.pub.length);
+  header.set(salt, 0);
+  new DataView(header.buffer).setUint32(16, 4096);
+  header[20] = eph.pub.length;
+  header.set(eph.pub, 21);
+  return concatBytes(header, ct);
+}
+async function unreadCounts(env, ids) {
+  if (!ids.length) return {};
+  const { results } = await env.DB.prepare(
+    `SELECT u.id, (SELECT COUNT(*) FROM articles a WHERE a.user_id != u.id AND a.created_at >= u.created_at
+       AND NOT EXISTS (SELECT 1 FROM reads r WHERE r.user_id = u.id AND r.article_id = a.id)) AS n
+     FROM users u WHERE u.id IN (${ids.map(() => "?").join(",")})`
+  ).bind(...ids).all();
+  return Object.fromEntries(results.map((r) => [r.id, r.n]));
+}
+// userIds에게 알림 보내기. makeMsg(userId, unread) → {title, body, url}
+async function sendPush(env, origin, userIds, makeMsg) {
+  userIds = [...new Set(userIds)].slice(0, 30);
+  if (!userIds.length) return 0;
+  const { results: subs } = await env.DB.prepare(`SELECT * FROM push_subs WHERE user_id IN (${userIds.map(() => "?").join(",")}) LIMIT 30`).bind(...userIds).all();
+  if (!subs.length) return 0;
+  const counts = await unreadCounts(env, [...new Set(subs.map((x) => x.user_id))]);
+  const vapid = await getVapid(env);
+  const kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const eph = { privateKey: kp.privateKey, pub: new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey)) };
+  const cache = {};
+  let sent = 0;
+  const gone = [];
+  await Promise.all(subs.map(async (sub) => {
+    try {
+      const msg = { ...makeMsg(sub.user_id), badge: counts[sub.user_id] ?? 0 };
+      const body = await encryptPush(sub, enc.encode(JSON.stringify(msg)), eph);
+      const res = await fetch(sub.endpoint, {
+        method: "POST",
+        headers: { Authorization: await vapidHeader(vapid, sub.endpoint, origin, cache), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: "86400", Urgency: "normal" },
+        body,
+      });
+      if (res.status === 404 || res.status === 410) gone.push(sub.endpoint);
+      else if (res.ok) sent++;
+      else console.log("push 실패", res.status, await res.text().catch(() => ""));
+    } catch (e) {
+      console.log("push 오류", e?.message || e);
+    }
+  }));
+  if (gone.length) await env.DB.batch(gone.map((ep) => env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(ep)));
+  return sent;
+}
+const snippet = (t, n = 60) => (t.length > n ? t.slice(0, n) + "…" : t);
+async function notifyNewPost(env, origin, articleId, author, kind, title) {
+  const { results } = await env.DB.prepare("SELECT id FROM users WHERE notify_posts = 1 AND id != ?").bind(author.id).all();
+  const label = kind === "indicator" ? "지표 이야기" : "기사";
+  return sendPush(env, origin, results.map((r) => r.id), () => ({ title: `${author.name}님이 ${label}를 올렸어요`, body: snippet(title, 80), url: `/a/${articleId}`, tag: `a${articleId}` }));
+}
+async function notifyComment(env, origin, articleId, commenter, body) {
+  const a = await env.DB.prepare("SELECT user_id, title FROM articles WHERE id = ?").bind(articleId).first();
+  if (!a) return 0;
+  const { results } = await env.DB.prepare(
+    `SELECT u.id FROM users u WHERE u.notify_comments = 1 AND u.id != ? AND (u.id = ? OR u.id IN (SELECT user_id FROM comments WHERE article_id = ?))`
+  ).bind(commenter.id, a.user_id, articleId).all();
+  return sendPush(env, origin, results.map((r) => r.id), (uid) => ({
+    title: `${commenter.name}님이 ${uid === a.user_id ? "내 글에" : "같이 이야기한 글에"} 의견을 남겼어요`,
+    body: `「${snippet(a.title, 30)}」 ${snippet(body, 60)}`,
+    url: `/a/${articleId}`,
+    tag: `a${articleId}`,
+  }));
+}
+const SW_JS = `
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data && e.data.text() }; }
+  const jobs = [self.registration.showNotification(d.title || "${SITE_NAME}", {
+    body: d.body || "", icon: "/icon-192.png", badge: "/badge-96.png", tag: d.tag, renotify: !!d.tag, data: { url: d.url || "/" },
+  })];
+  if (typeof d.badge === "number" && self.navigator && "setAppBadge" in self.navigator) {
+    jobs.push(d.badge > 0 ? self.navigator.setAppBadge(d.badge) : self.navigator.clearAppBadge());
+  }
+  e.waitUntil(Promise.all(jobs).catch(() => {}));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || "/", self.location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    for (const c of list) { if ("focus" in c) { c.navigate(url); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
+});
+`;
+
+// ───────── 주요 경제 일정 ─────────
+// 출처: 미국 연준(FOMC 2027 수정 일정, 2026.11.12 발표), 미국 노동통계국(BLS) 발표 일정, 한국은행(2027 금통위 일정, 2026.10.29 발표)
+// 시간은 모두 한국 시간이에요. FOMC는 미국 동부 오후 2시 발표라 한국은 다음 날 새벽이에요.
+// 매년 말에 다음 해 일정을 아래 목록에 추가해 주세요. (관리 화면에서 일정을 직접 추가할 수도 있어요)
+const EVENT_KINDS = {
+  fomc: { short: "FOMC", flag: "🇺🇸", title: "미국 FOMC 금리 결정", note: "연준 기준금리 발표 · 30분 뒤 의장 기자회견" },
+  cpi: { short: "CPI", flag: "🇺🇸", title: "미국 소비자물가(CPI) 발표", note: "인플레이션 흐름을 보여주는 핵심 지표", ind: "cpi_yoy" },
+  jobs: { short: "고용", flag: "🇺🇸", title: "미국 고용보고서 발표", note: "비농업 고용·실업률 발표", ind: "payroll" },
+  bok: { short: "금통위", flag: "🇰🇷", title: "한국은행 금통위 기준금리 결정", note: "한국 기준금리 발표 · 오전 중 결정, 이어서 총재 기자간담회" },
+};
+const EVENT_LIST = `
+bok 2026-10-22 오전|bok 2026-11-26 오전
+fomc 2026-10-29 03:00|fomc 2026-12-10 04:00
+cpi 2026-11-10 22:30 10|cpi 2026-12-10 22:30 11
+jobs 2026-11-06 22:30 10|jobs 2026-12-04 22:30 11
+bok 2027-01-14 오전|bok 2027-02-25 오전|bok 2027-04-09 오전|bok 2027-05-27 오전|bok 2027-07-15 오전|bok 2027-08-26 오전|bok 2027-10-15 오전|bok 2027-11-25 오전
+fomc 2027-01-28 04:00|fomc 2027-03-18 03:00|fomc 2027-04-29 03:00|fomc 2027-06-10 03:00|fomc 2027-07-29 03:00|fomc 2027-09-16 03:00|fomc 2027-11-18 04:00
+cpi 2027-01-13 22:30 12|cpi 2027-02-11 22:30 1|cpi 2027-03-10 22:30 2|cpi 2027-04-13 21:30 3|cpi 2027-05-12 21:30 4|cpi 2027-06-10 21:30 5
+cpi 2027-07-14 21:30 6|cpi 2027-08-11 21:30 7|cpi 2027-09-14 21:30 8|cpi 2027-10-14 21:30 9|cpi 2027-11-10 22:30 10|cpi 2027-12-10 22:30 11
+jobs 2027-01-08 22:30 12|jobs 2027-02-05 22:30 1|jobs 2027-03-05 22:30 2|jobs 2027-04-02 21:30 3|jobs 2027-05-07 21:30 4|jobs 2027-06-04 21:30 5
+jobs 2027-07-02 21:30 6|jobs 2027-08-06 21:30 7|jobs 2027-09-03 21:30 8|jobs 2027-10-08 21:30 9|jobs 2027-11-05 21:30 10|jobs 2027-12-03 22:30 11
+`
+  .trim().split(/[|\n]/).map((x) => x.trim()).filter(Boolean).map((line) => {
+    const [kind, date, time, month] = line.split(" ");
+    const k = EVENT_KINDS[kind];
+    return { kind, date, time, short: k.short, flag: k.flag, title: month ? `${k.title} (${month}월분)` : k.title, note: k.note, ind: k.ind };
+  });
+// 연준이 2027년 10월 회의는 금리 결정 없이 정책 전략만 논의한다고 발표했어요
+EVENT_LIST.push({ kind: "fomc", date: "2027-10-27", time: "", short: "FOMC", flag: "🇺🇸", title: "미국 FOMC 회의 (금리 결정 없음)", note: "통화정책 전략 논의 회의" });
+
+async function eventsBetween(env, from, to) {
+  const list = EVENT_LIST.filter((e) => e.date >= from && e.date <= to);
+  const { results } = await env.DB.prepare("SELECT id, date, title FROM events WHERE date >= ? AND date <= ?").bind(from, to).all();
+  for (const r of results) list.push({ kind: "custom", id: r.id, date: r.date, time: "", short: r.title.slice(0, 8), flag: "📌", title: r.title, note: "" });
+  return list.sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+}
+function eventCard(e, withDate = false) {
+  const md = `${Number(e.date.slice(5, 7))}/${Number(e.date.slice(8))}(${"일월화수목금토"[new Date(e.date + "T00:00:00Z").getUTCDay()]})`;
+  return `<div class="card ev-card"><div class="row"><b>${e.flag} ${esc(e.title)}</b></div>
+    <div class="meta">${withDate ? md + " " : ""}${e.time ? `한국 시간 ${esc(e.time)}` : ""}${e.note ? `${e.time || withDate ? " · " : ""}${esc(e.note)}` : ""}
+    ${e.ind ? ` · <a href="/i/${e.ind}">지표 보기</a>` : ""}</div></div>`;
+}
+
 // ───────── 페이지들 ─────────
+// 내가 아직 안 읽은 글에 NEW 표시
+async function markUnread(env, user, list) {
+  if (!list.length) return list;
+  const { results } = await env.DB.prepare("SELECT article_id FROM reads WHERE user_id = ?").bind(user.id).all();
+  const read = new Set(results.map((r) => r.article_id));
+  for (const a of list) a.unread = a.user_id !== user.id && a.created_at >= user.created_at && !read.has(a.id);
+  return list;
+}
+
 async function homePage(env, user) {
   const markets = await marketSummary(env);
   const macro = await macroSummary(env);
   const updated = await getMeta(env, "updated_at");
   const { results: arts } = await env.DB.prepare(
-    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount
+    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount, (SELECT COUNT(*) FROM reactions r WHERE r.kind = 'a' AND r.target_id = a.id) AS rcount
      FROM articles a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.created_at DESC LIMIT 15`
   ).all();
+  await markUnread(env, user, arts);
   // 최근 7일 동안 지표별로 쓴 글 수
   const { results: pc } = await env.DB.prepare(
     "SELECT ind_key, COUNT(*) AS n FROM articles WHERE kind = 'indicator' AND created_at >= ? GROUP BY ind_key"
   ).bind(new Date(Date.now() - 7 * 86400000).toISOString()).all();
   const pcount = Object.fromEntries(pc.map((r) => [r.ind_key, r.n]));
+  const today = kstDate();
+  const soon = (await eventsBetween(env, today, kstDate(new Date(Date.now() + 30 * 86400000)))).slice(0, 4);
+  const dday = (d) => { const n = Math.round((Date.parse(d) - Date.parse(today)) / 86400000); return n === 0 ? "오늘" : `D-${n}`; };
+  const upcoming = soon.length ? `<div class="upcoming">${soon.map((e) => `<a href="/calendar?ym=${e.date.slice(0, 7)}&d=${e.date}"><span class="dd">${dday(e.date)}</span>${e.flag} ${esc(e.short)} · ${Number(e.date.slice(5, 7))}/${Number(e.date.slice(8))}${e.time ? ` ${esc(e.time)}` : ""}</a>`).join("")}</div>` : "";
   return page(
     "홈",
-    `<div class="split"><section><div class="row"><h1>오늘의 지표</h1><span class="spacer"></span><span class="meta">${updated ? `업데이트 ${esc(kstTime(updated))}` : "아직 지표 데이터가 없어요. 매시 정각에 자동으로 받아요."}</span></div>
+    `<div class="notice" id="push-hint" style="display:none">🔔 새 글이 올라오면 휴대폰·컴퓨터로 알림을 받을 수 있어요. <a href="/me"><b>알림 켜기 →</b></a></div>
+    <script>try{if("PushManager" in window&&"Notification" in window&&Notification.permission==="default")document.getElementById("push-hint").style.display="flex"}catch(e){}</script>
+    <div class="split"><section>${upcoming}<div class="row"><h1>오늘의 지표</h1><span class="spacer"></span><span class="meta">${updated ? `업데이트 ${esc(kstTime(updated))}` : "아직 지표 데이터가 없어요. 매시 정각에 자동으로 받아요."}</span></div>
     <div class="meta" style="margin:-6px 0 8px">지표를 누르면 추이와 관련 글을 보고, 그 지표로 글을 쓸 수 있어요.</div>
     <div class="grid">${markets.map((m) => marketCard(m, pcount[m.key])).join("")}${macro.map((x) => macroCard(x, pcount[x.key])).join("")}</div>
     </section><section><div class="row top-gap"><h2 style="margin:0">최근 글</h2><span class="spacer"></span><a class="btn sub" href="/new?type=indicator">+ 지표 이야기</a><a class="btn" href="/new">+ 기사 공유</a></div>
+    ${user.unread ? `<form method="post" action="/read-all" class="row meta" style="margin-top:8px"><span>안 읽은 글 <b style="color:var(--up)">${user.unread}</b>개</span><span class="spacer"></span><button class="btn danger" style="color:var(--muted)">모두 읽음으로 표시</button></form>` : ""}
     <div class="list" style="margin-top:10px">${arts.length ? arts.map(articleItem).join("") : `<div class="card meta">아직 올라온 글이 없어요. 첫 글을 올려 보세요!</div>`}</div></section></div>`,
     user,
     "home"
@@ -504,7 +752,31 @@ function articleItem(a) {
   return `<a class="card item" href="/a/${a.id}" style="color:inherit">
     <div class="t">${a.kind === "indicator" ? `<span class="tag">📈 ${esc(indName(a.ind_key))}</span>` : ""}${esc(a.title)}</div>
     ${a.opinion ? `<p>${esc(a.opinion.length > 90 ? a.opinion.slice(0, 90) + "…" : a.opinion)}</p>` : ""}
-    <div class="meta">${esc(a.author)} · ${esc(kstTime(a.created_at))} · 💬 ${a.ccount}</div></a>`;
+    <div class="meta">${a.unread ? `<span class="new">NEW</span>` : ""}${esc(a.author)} · ${esc(kstTime(a.created_at))} · 💬 ${a.ccount}${a.rcount ? ` · 👍 ${a.rcount}` : ""}</div></a>`;
+}
+
+// ───────── 반응(좋아요) ─────────
+const REACTIONS = [["👍", "좋아요"], ["💡", "유익해요"], ["🤔", "궁금해요"], ["😮", "놀라워요"]];
+const REACTION_SET = new Set(REACTIONS.map((r) => r[0]));
+function groupReactions(rows, user) {
+  const out = {};
+  for (const r of rows) {
+    const t = (out[r.target_id] ||= {});
+    const e = (t[r.emoji] ||= { n: 0, mine: false, names: [] });
+    e.n++; e.names.push(r.name || "(탈퇴한 멤버)");
+    if (r.user_id === user.id) e.mine = true;
+  }
+  return out;
+}
+function reactBar(kind, id, data = {}, compact = false) {
+  const btn = ([emo, label]) => {
+    const d = data[emo] || { n: 0, mine: false, names: [] };
+    return `<form class="inline rx-form" method="post" action="/react"><input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${id}"><input type="hidden" name="emoji" value="${emo}"><button class="rx ${d.mine ? "on" : ""}" data-label="${esc(label)}" title="${esc(label)}${d.names.length ? ": " + esc(d.names.join(", ")) : ""}">${emo}<span class="rn">${d.n || ""}</span></button></form>`;
+  };
+  if (!compact) return `<div class="reacts">${REACTIONS.map(btn).join("")}</div>`;
+  const used = REACTIONS.filter(([e]) => data[e]?.n);
+  const rest = REACTIONS.filter(([e]) => !data[e]?.n);
+  return `<div class="reacts sm">${used.map(btn).join("")}${rest.length ? `<details class="rx-more"><summary title="반응 달기">☺︎+</summary>${rest.map(btn).join("")}</details>` : ""}</div>`;
 }
 
 async function articlePage(env, user, id, msg = "") {
@@ -513,6 +785,15 @@ async function articlePage(env, user, id, msg = "") {
   const { results: cs } = await env.DB.prepare(
     "SELECT c.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.article_id = ? ORDER BY c.created_at"
   ).bind(id).all();
+  const { results: rxA } = await env.DB.prepare("SELECT r.*, u.name FROM reactions r LEFT JOIN users u ON u.id = r.user_id WHERE r.kind = 'a' AND r.target_id = ? ORDER BY r.created_at").bind(id).all();
+  const { results: rxC } = await env.DB.prepare(
+    "SELECT r.*, u.name FROM reactions r JOIN comments c ON c.id = r.target_id LEFT JOIN users u ON u.id = r.user_id WHERE r.kind = 'c' AND c.article_id = ? ORDER BY r.created_at"
+  ).bind(id).all();
+  const rA = groupReactions(rxA, user)[id] || {};
+  const rC = groupReactions(rxC, user);
+  // 읽음 표시 (아이콘 숫자 배지용)
+  const rd = await env.DB.prepare("INSERT OR IGNORE INTO reads (user_id, article_id) VALUES (?, ?)").bind(user.id, id).run();
+  if ((rd.meta?.changes ?? 0) > 0 && a.user_id !== user.id && a.created_at >= user.created_at && user.unread > 0) user.unread--;
   const canEdit = user.is_admin || user.id === a.user_id;
   let host = "";
   try { host = new URL(a.url).hostname.replace(/^www\./, ""); } catch {}
@@ -525,14 +806,15 @@ async function articlePage(env, user, id, msg = "") {
       ${a.url ? `<p><a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">🔗 ${a.kind === "indicator" ? "참고 링크" : "기사 원문 열기"} (${esc(host)})</a></p>` : ""}
       ${a.summary ? `<label>기사 요약</label><div>${multiline(a.summary)}</div>` : ""}
       ${a.opinion ? (a.kind === "indicator" ? `<div class="box-op" style="margin-top:10px">${multiline(a.opinion)}</div>` : `<label>${esc(a.author)}의 의견</label><div class="box-op">${multiline(a.opinion)}</div>`) : ""}
+      ${reactBar("a", a.id, rA)}
       ${canEdit ? `<div class="row" style="margin-top:12px">${user.id === a.user_id ? `<a class="btn danger" style="color:var(--brand)" href="/a/${a.id}/edit">글 수정</a>` : ""}<form class="inline" method="post" action="/a/${a.id}/delete" onsubmit="return confirm('이 글과 댓글을 모두 지울까요?')"><button class="btn danger">글 삭제</button></form></div>` : ""}
     </div>
     </section><section><h2 class="cmt-h">의견 ${cs.length}개</h2>
-    <div class="card">${cs.length ? cs.map((c) => `<div class="comment">
+    <div class="card">${cs.length ? cs.map((c) => `<div class="comment" id="c${c.id}">
         <div class="row"><b>${esc(c.author)}</b><span class="meta">${esc(kstTime(c.created_at))}${c.updated_at ? " · 수정됨" : ""}</span><span class="spacer"></span>
         ${user.id === c.user_id ? `<a class="btn danger" style="color:var(--brand)" href="/c/${c.id}/edit">수정</a>` : ""}
         ${user.is_admin || user.id === c.user_id ? `<form class="inline" method="post" action="/c/${c.id}/delete" onsubmit="return confirm('댓글을 지울까요?')"><button class="btn danger">삭제</button></form>` : ""}</div>
-        <div>${multiline(c.body)}</div></div>`).join("") : `<div class="meta">첫 의견을 남겨 보세요.</div>`}
+        <div>${multiline(c.body)}</div>${reactBar("c", c.id, rC[c.id] || {}, true)}</div>`).join("") : `<div class="meta">첫 의견을 남겨 보세요.</div>`}
     </div>
     ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
     <form method="post" action="/a/${a.id}/comments" class="card" style="margin-top:10px">
@@ -602,9 +884,10 @@ async function indicatorPage(env, user, key) {
     top += `<p class="meta"><a href="/markets">월별 기록 전체 보기 →</a></p>`;
   }
   const { results: posts } = await env.DB.prepare(
-    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount
+    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount, (SELECT COUNT(*) FROM reactions r WHERE r.kind = 'a' AND r.target_id = a.id) AS rcount
      FROM articles a LEFT JOIN users u ON u.id = a.user_id WHERE a.kind = 'indicator' AND a.ind_key = ? ORDER BY a.created_at DESC LIMIT 100`
   ).bind(key).all();
+  await markUnread(env, user, posts);
   return page(
     ind.name,
     `<h1>${esc(ind.name)}</h1>${top}
@@ -626,11 +909,15 @@ async function calendarPage(env, user, url) {
   const start = new Date(`${ym}-01T00:00:00+09:00`).toISOString();
   const end = new Date(`${nextYm}-01T00:00:00+09:00`).toISOString();
   const { results } = await env.DB.prepare(
-    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount
+    `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount, (SELECT COUNT(*) FROM reactions r WHERE r.kind = 'a' AND r.target_id = a.id) AS rcount
      FROM articles a LEFT JOIN users u ON u.id = a.user_id WHERE a.created_at >= ? AND a.created_at < ? ORDER BY a.created_at`
   ).bind(start, end).all();
+  await markUnread(env, user, results);
   const byDay = {};
   for (const a of results) (byDay[kstDate(new Date(a.created_at))] ||= []).push(a);
+  const evs = await eventsBetween(env, `${ym}-01`, `${ym}-31`);
+  const evDay = {};
+  for (const e of evs) (evDay[e.date] ||= []).push(e);
 
   const sel = url.searchParams.get("d") || (today.startsWith(ym) ? today : "");
   const days = new Date(Date.UTC(Y, M, 0)).getUTCDate();
@@ -644,6 +931,7 @@ async function calendarPage(env, user, url) {
     const inds = {};
     for (const a of list) if (a.kind === "indicator") inds[SHORT[a.ind_key] || a.ind_key] = (inds[SHORT[a.ind_key] || a.ind_key] || 0) + 1;
     const chips =
+      (evDay[date] || []).map((e) => `<span class="chip ev">${esc(e.short)}</span>`).join("") +
       (nArt ? `<span class="chip art"><span class="wide">경제</span>기사 ${nArt}</span>` : "") +
       Object.entries(inds).map(([k, n]) => `<span class="chip ind">${esc(k)}${n > 1 ? ` ${n}` : ""}</span>`).join("");
     const dow = (firstDow + d - 1) % 7;
@@ -655,7 +943,10 @@ async function calendarPage(env, user, url) {
     "달력",
     `<div class="split cal-split"><section><div class="row"><a class="btn sub" href="/calendar?ym=${prevYm}">‹</a><h1 style="margin:0;flex:1;text-align:center">${Y}년 ${M}월</h1><a class="btn sub" href="/calendar?ym=${nextYm}">›</a></div>
     <p class="meta" style="text-align:center">이번 달 경제기사 ${nArtMonth}건 · 지표 이야기 ${results.length - nArtMonth}건${ym !== today.slice(0, 7) ? ` · <a href="/calendar">이번 달로</a>` : ""}</p>
-    <div class="cal">${cells}</div></section><section>
+    <div class="cal">${cells}</div>
+    <div class="row meta" style="margin-top:10px;gap:12px"><span><span class="chip ev" style="display:inline-block">일정</span> 경제 일정</span><span><span class="chip art" style="display:inline-block">기사</span> 공유한 기사</span><span><span class="chip ind" style="display:inline-block">지표</span> 지표 이야기</span></div>
+    </section><section>
+    ${sel && evDay[sel] ? `<h2>${Number(sel.slice(5, 7))}월 ${Number(sel.slice(8))}일 경제 일정</h2><div class="list">${evDay[sel].map((e) => eventCard(e)).join("")}</div>` : ""}
     ${sel ? `<h2>${Number(sel.slice(5, 7))}월 ${Number(sel.slice(8))}일 기록 ${selList.length}건</h2>
       <div class="list">${selList.length ? selList.map(articleItem).join("") : `<div class="card meta">이날은 기록이 없어요.</div>`}</div>` : `<p class="meta">날짜를 누르면 그날 올라온 글이 보여요.</p>`}</section></div>`,
     user,
@@ -667,7 +958,7 @@ async function archivePage(env, user, url) {
   const q = (url.searchParams.get("q") || "").trim();
   const month = url.searchParams.get("m") || "";
   const type = url.searchParams.get("t") || "";
-  let sql = `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount
+  let sql = `SELECT a.*, COALESCE(u.name, '(탈퇴한 멤버)') AS author, (SELECT COUNT(*) FROM comments c WHERE c.article_id = a.id) AS ccount, (SELECT COUNT(*) FROM reactions r WHERE r.kind = 'a' AND r.target_id = a.id) AS rcount
              FROM articles a LEFT JOIN users u ON u.id = a.user_id WHERE 1=1`;
   const args = [];
   if (q) {
@@ -678,6 +969,7 @@ async function archivePage(env, user, url) {
   if (type === "article" || type === "indicator") { sql += " AND a.kind = ?"; args.push(type); }
   sql += " ORDER BY a.created_at DESC LIMIT 300";
   const { results } = await env.DB.prepare(sql).bind(...args).all();
+  await markUnread(env, user, results);
   const filtered = month ? results.filter((a) => kstDate(new Date(a.created_at)).startsWith(month)) : results;
   const months = [...new Set(results.map((a) => kstDate(new Date(a.created_at)).slice(0, 7)))];
   let html = "", lastDay = "";
@@ -761,6 +1053,7 @@ async function adminPage(env, user, msg = "", ok = "") {
   const { results: users } = await env.DB.prepare("SELECT id, username, name, is_admin, created_at FROM users ORDER BY id").all();
   const log = (await getMeta(env, "update_log")) || "";
   const updated = await getMeta(env, "updated_at");
+  const { results: myEvents } = await env.DB.prepare("SELECT id, date, title FROM events WHERE date >= ? ORDER BY date").bind(kstDate(new Date(Date.now() - 30 * 86400000))).all();
   return page(
     "관리",
     `<h1>멤버 관리</h1>
@@ -781,18 +1074,81 @@ async function adminPage(env, user, msg = "", ok = "") {
     </form>
     <h2>지표 데이터</h2>
     <div class="card"><div class="meta">마지막 업데이트: ${updated ? esc(kstTime(updated)) : "-"}</div><pre>${esc(log)}</pre>
-      <form method="post" action="/admin/refresh"><button class="btn sub">지금 업데이트</button></form></div>`,
+      <form method="post" action="/admin/refresh"><button class="btn sub">지금 업데이트</button></form></div>
+    <h2>일정 직접 추가</h2>
+    <p class="meta" style="margin-top:-6px">FOMC·CPI·고용보고서·금통위는 자동으로 달력에 들어가 있어요. 그 밖의 일정이나 스터디 모임 날짜를 넣을 수 있어요.</p>
+    <form method="post" action="/admin/events" class="card">
+      <div class="row"><input name="date" type="date" required style="width:auto;flex:none"><input name="title" required maxlength="40" placeholder="예) 스터디 정기모임, 미국 GDP 발표" style="flex:1;min-width:160px"><button class="btn">추가</button></div>
+    </form>
+    ${myEvents.length ? `<div class="card" style="margin-top:10px"><table>${myEvents.map((e) => `<tr><td>${esc(e.date)}</td><td style="text-align:left;white-space:normal">📌 ${esc(e.title)}</td><td><form class="inline" method="post" action="/admin/events/delete" onsubmit="return confirm('이 일정을 지울까요?')"><input type="hidden" name="id" value="${e.id}"><button class="btn danger">삭제</button></form></td></tr>`).join("")}</table></div>` : ""}`,
     user,
     "admin"
   );
 }
 
-function mePage(user, msg = "", ok = "") {
+async function mePage(env, user, msg = "", ok = "") {
+  const subs = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs WHERE user_id = ?").bind(user.id).first();
   return page(
     "내 정보",
     `<h1>${esc(user.name)}님</h1>
+    ${ok ? `<div class="ok">${esc(ok)}</div>` : ""}
+    <h2>🔔 알림</h2>
+    <div class="card">
+      <div id="push-status" class="meta">알림 상태를 확인하는 중…</div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="push-on" style="display:none">이 기기에서 알림 켜기</button><button class="btn sub" id="push-test" style="display:none">테스트 알림 보내기</button><button class="btn danger" id="push-off" style="display:none">이 기기 알림 끄기</button></div>
+      <p class="meta" style="margin-top:8px">알림은 기기마다 따로 켜요. 휴대폰과 컴퓨터 모두 받으려면 각각에서 켜 주세요. (알림 켜진 기기: ${subs?.n || 0}대)</p>
+      <form method="post" action="/me/notify" style="margin-top:6px">
+        <label class="switch"><input type="checkbox" name="posts" value="1" ${user.notify_posts ? "checked" : ""}> 새 기사·지표 이야기가 올라오면 알려 주기</label>
+        <label class="switch"><input type="checkbox" name="comments" value="1" ${user.notify_comments ? "checked" : ""}> 내 글이나 내가 의견 단 글에 새 댓글이 달리면 알려 주기</label>
+        <div style="text-align:right;margin-top:8px"><button class="btn sub">설정 저장</button></div>
+      </form>
+    </div>
+    <script>
+    (function(){
+      var st = document.getElementById("push-status"), on = document.getElementById("push-on"), off = document.getElementById("push-off"), test = document.getElementById("push-test");
+      var ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+      function show(msg, a, b){ st.textContent = msg; on.style.display = a ? "" : "none"; off.style.display = b ? "" : "none"; test.style.display = b ? "" : "none"; }
+      if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+        show(ios && !standalone ? "아이폰은 사파리에서 '홈 화면에 추가'로 설치한 앱에서만 알림을 받을 수 있어요. 설치한 리치온 아이콘으로 들어와서 다시 눌러 주세요." : "이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리(홈 화면 앱)로 열어 주세요.");
+        return;
+      }
+      function b64(s){ s = s.replace(/-/g,"+").replace(/_/g,"/"); var r = atob(s + "===".slice((s.length+3)%4)); return Uint8Array.from(r, function(c){ return c.charCodeAt(0); }); }
+      navigator.serviceWorker.register("/sw.js").then(function(){ return navigator.serviceWorker.ready; }).then(function(reg){
+        return reg.pushManager.getSubscription().then(function(sub){
+          if (Notification.permission === "denied") show("이 기기에서 알림이 차단돼 있어요. 브라우저(또는 휴대폰) 설정에서 이 사이트 알림을 허용해 주세요.");
+          else if (sub) { show("✅ 이 기기에서 알림을 받고 있어요.", false, true); fetch("/push/subscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sub) }); }
+          else show("이 기기는 아직 알림이 꺼져 있어요.", true, false);
+          on.onclick = function(){
+            on.disabled = true;
+            Notification.requestPermission().then(function(p){
+              if (p !== "granted") { on.disabled = false; show("알림을 허용해야 받을 수 있어요. 다시 눌러 '허용'을 골라 주세요.", true, false); return; }
+              return fetch("/push/key").then(function(r){ return r.json(); }).then(function(k){
+                return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(k.key) });
+              }).then(function(s){
+                return fetch("/push/subscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+              }).then(function(){ show("✅ 알림을 켰어요! '테스트 알림 보내기'로 확인해 보세요.", false, true); });
+            }).catch(function(e){ on.disabled = false; show("알림을 켜지 못했어요: " + (e && e.message || e), true, false); });
+          };
+          off.onclick = function(){
+            reg.pushManager.getSubscription().then(function(s){
+              if (!s) return;
+              return fetch("/push/unsubscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: s.endpoint }) }).then(function(){ return s.unsubscribe(); });
+            }).then(function(){ show("이 기기 알림을 껐어요.", true, false); });
+          };
+          test.onclick = function(){
+            test.disabled = true;
+            fetch("/push/test", { method: "POST" }).then(function(r){ return r.json(); }).then(function(j){
+              test.disabled = false;
+              st.textContent = j.sent ? "📨 테스트 알림을 보냈어요. 몇 초 안에 도착해요." : "알림을 보내지 못했어요. '이 기기 알림 끄기' 후 다시 켜 보세요.";
+            });
+          };
+        });
+      });
+    })();
+    </script>
+    <h2>비밀번호 바꾸기</h2>
     <form method="post" action="/me/password" class="card">
-      ${msg ? `<div class="err">${esc(msg)}</div>` : ""}${ok ? `<div class="ok">${esc(ok)}</div>` : ""}
+      ${msg ? `<div class="err">${esc(msg)}</div>` : ""}
       <label>지금 비밀번호</label><input name="old" type="password" required>
       <label>새 비밀번호 (6자 이상)</label><input name="pw" type="password" required minlength="6">
       <label>새 비밀번호 한 번 더</label><input name="pw2" type="password" required minlength="6">
@@ -856,8 +1212,21 @@ async function handle(req, env, ctx) {
     return Response.json({
       name: SITE_NAME, short_name: "리치온", start_url: "/", display: "standalone",
       background_color: "#f6f7f9", theme_color: "#2554c7",
-      icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml" }],
+      id: "/",
+      icons: [
+        { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+        { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+        { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+        { src: "/icon.svg", sizes: "any", type: "image/svg+xml" },
+      ],
     });
+  }
+  const PNGS = { "/icon-192.png": ICON_192, "/icon-512.png": ICON_512, "/apple-touch-icon.png": ICON_180, "/apple-touch-icon-precomposed.png": ICON_180, "/badge-96.png": BADGE_96 };
+  if (PNGS[path]) {
+    return new Response(fromB64u(PNGS[path].replace(/\+/g, "-").replace(/\//g, "_")), { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" } });
+  }
+  if (path === "/sw.js") {
+    return new Response(SW_JS, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-cache" } });
   }
   if (path === "/icon.svg") {
     return new Response(
@@ -914,6 +1283,12 @@ async function handle(req, env, ctx) {
   }
 
   const user = await currentUser(req, env);
+  if (user) {
+    const u = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM articles a WHERE a.user_id != ? AND a.created_at >= ? AND NOT EXISTS (SELECT 1 FROM reads r WHERE r.user_id = ? AND r.article_id = a.id)"
+    ).bind(user.id, user.created_at, user.id).first();
+    user.unread = u?.n || 0;
+  }
   if (!user) return path === "/login" ? loginPage() : redirect("/login");
   if (path === "/login" || path === "/setup") return redirect("/");
 
@@ -953,7 +1328,28 @@ async function handle(req, env, ctx) {
     )
       .bind(user.id, v.url, title.slice(0, 200), v.summary.slice(0, 5000), v.opinion.slice(0, 5000), nowIso(), kind, indKey, snapshot)
       .run();
+    ctx.waitUntil(notifyNewPost(env, url.origin, r.meta.last_row_id, user, kind, title).catch((e) => console.log(e)));
     return redirect(`/a/${r.meta.last_row_id}`);
+  }
+
+  if (path === "/react" && method === "POST") {
+    const f = await req.formData();
+    const kind = f.get("kind") === "c" ? "c" : "a";
+    const id = Number(f.get("id"));
+    const emoji = String(f.get("emoji") || "");
+    if (!REACTION_SET.has(emoji)) return new Response("bad", { status: 400 });
+    const t = kind === "a"
+      ? await env.DB.prepare("SELECT id AS article_id FROM articles WHERE id = ?").bind(id).first()
+      : await env.DB.prepare("SELECT article_id FROM comments WHERE id = ?").bind(id).first();
+    if (!t) return redirect("/");
+    const had = await env.DB.prepare("SELECT 1 AS x FROM reactions WHERE kind = ? AND target_id = ? AND user_id = ? AND emoji = ?").bind(kind, id, user.id, emoji).first();
+    if (had) await env.DB.prepare("DELETE FROM reactions WHERE kind = ? AND target_id = ? AND user_id = ? AND emoji = ?").bind(kind, id, user.id, emoji).run();
+    else await env.DB.prepare("INSERT OR IGNORE INTO reactions (kind, target_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)").bind(kind, id, user.id, emoji, nowIso()).run();
+    if (req.headers.get("X-Requested-With") === "fetch") {
+      const { results } = await env.DB.prepare("SELECT u.name FROM reactions r LEFT JOIN users u ON u.id = r.user_id WHERE r.kind = ? AND r.target_id = ? AND r.emoji = ? ORDER BY r.created_at").bind(kind, id, emoji).all();
+      return Response.json({ n: results.length, mine: !had, names: results.map((r) => r.name || "(탈퇴한 멤버)") });
+    }
+    return redirect(`/a/${t.article_id}${kind === "c" ? `#c${id}` : ""}`);
   }
 
   let m;
@@ -968,6 +1364,7 @@ async function handle(req, env, ctx) {
     await env.DB.prepare("INSERT INTO comments (article_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
       .bind(id, user.id, body.slice(0, 3000), nowIso())
       .run();
+    ctx.waitUntil(notifyComment(env, url.origin, id, user, body).catch((e) => console.log(e)));
     return redirect(`/a/${id}#c`);
   }
   if ((m = path.match(/^\/a\/(\d+)\/edit$/))) {
@@ -1010,6 +1407,9 @@ async function handle(req, env, ctx) {
     const a = await env.DB.prepare("SELECT user_id FROM articles WHERE id = ?").bind(id).first();
     if (a && (user.is_admin || a.user_id === user.id)) {
       await env.DB.batch([
+        env.DB.prepare("DELETE FROM reactions WHERE kind = 'c' AND target_id IN (SELECT id FROM comments WHERE article_id = ?)").bind(id),
+        env.DB.prepare("DELETE FROM reactions WHERE kind = 'a' AND target_id = ?").bind(id),
+        env.DB.prepare("DELETE FROM reads WHERE article_id = ?").bind(id),
         env.DB.prepare("DELETE FROM comments WHERE article_id = ?").bind(id),
         env.DB.prepare("DELETE FROM articles WHERE id = ?").bind(id),
       ]);
@@ -1018,7 +1418,12 @@ async function handle(req, env, ctx) {
   }
   if ((m = path.match(/^\/c\/(\d+)\/delete$/)) && method === "POST") {
     const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(Number(m[1])).first();
-    if (c && (user.is_admin || c.user_id === user.id)) await env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.id).run();
+    if (c && (user.is_admin || c.user_id === user.id)) {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM reactions WHERE kind = 'c' AND target_id = ?").bind(c.id),
+        env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.id),
+      ]);
+    }
     return redirect(c ? `/a/${c.article_id}` : "/");
   }
 
@@ -1026,16 +1431,48 @@ async function handle(req, env, ctx) {
   if (path === "/calendar") return calendarPage(env, user, url);
   if (path === "/markets") return marketsPage(env, user);
 
-  if (path === "/me" && method === "GET") return mePage(user);
+  if (path === "/me" && method === "GET") return mePage(env, user);
+  if (path === "/push/key") return Response.json({ key: (await getVapid(env)).pub });
+  if (path === "/push/subscribe" && method === "POST") {
+    const j = await req.json().catch(() => null);
+    const ep = j?.endpoint, p256dh = j?.keys?.p256dh, auth = j?.keys?.auth;
+    if (!ep || !p256dh || !auth || !/^https:\/\//.test(ep)) return new Response("bad", { status: 400 });
+    await env.DB.prepare(
+      "INSERT INTO push_subs (endpoint, user_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth"
+    ).bind(ep, user.id, p256dh, auth, nowIso()).run();
+    return Response.json({ ok: true });
+  }
+  if (path === "/push/unsubscribe" && method === "POST") {
+    const j = await req.json().catch(() => null);
+    if (j?.endpoint) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?").bind(j.endpoint, user.id).run();
+    return Response.json({ ok: true });
+  }
+  if (path === "/push/test" && method === "POST") {
+    const n = await sendPush(env, url.origin, [user.id], () => ({ title: "🔔 알림이 잘 와요!", body: `${user.name}님, 리치온 경제 스터디 알림이 켜져 있어요.`, url: "/me", tag: "test" }));
+    return Response.json({ sent: n });
+  }
+  if (path === "/me/notify" && method === "POST") {
+    const f = await req.formData();
+    await env.DB.prepare("UPDATE users SET notify_posts = ?, notify_comments = ? WHERE id = ?").bind(f.get("posts") ? 1 : 0, f.get("comments") ? 1 : 0, user.id).run();
+    user.notify_posts = f.get("posts") ? 1 : 0;
+    user.notify_comments = f.get("comments") ? 1 : 0;
+    return mePage(env, user, "", "알림 설정을 저장했어요.");
+  }
+  if (path === "/read-all" && method === "POST") {
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO reads (user_id, article_id) SELECT ?, a.id FROM articles a WHERE a.user_id != ? AND a.created_at >= ?"
+    ).bind(user.id, user.id, user.created_at).run();
+    return redirect("/");
+  }
   if (path === "/me/password" && method === "POST") {
     const f = await req.formData();
     const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
-    if (!(await verifyPassword(String(f.get("old") || ""), u)).ok) return mePage(user, "지금 비밀번호가 맞지 않아요.");
+    if (!(await verifyPassword(String(f.get("old") || ""), u)).ok) return mePage(env, user, "지금 비밀번호가 맞지 않아요.");
     const pw = String(f.get("pw") || "");
-    if (pw.length < 6 || pw !== f.get("pw2")) return mePage(user, "새 비밀번호가 6자 미만이거나 두 번 입력한 값이 달라요.");
+    if (pw.length < 6 || pw !== f.get("pw2")) return mePage(env, user, "새 비밀번호가 6자 미만이거나 두 번 입력한 값이 달라요.");
     const n = await makeHash(pw);
     await env.DB.prepare("UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?").bind(n.hash, n.salt, user.id).run();
-    return mePage(user, "", "비밀번호를 바꿨어요.");
+    return mePage(env, user, "", "비밀번호를 바꿨어요.");
   }
 
   // 관리자 전용
@@ -1081,6 +1518,17 @@ async function handle(req, env, ctx) {
         env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id),
       ]);
       return adminPage(env, user, "", "멤버를 삭제했어요.");
+    }
+    if (path === "/admin/events") {
+      const date = String(f.get("date") || "");
+      const title = String(f.get("title") || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !title) return adminPage(env, user, "날짜와 일정 이름을 넣어 주세요.");
+      await env.DB.prepare("INSERT INTO events (date, title, created_by, created_at) VALUES (?, ?, ?, ?)").bind(date, title.slice(0, 40), user.id, nowIso()).run();
+      return adminPage(env, user, "", `${date} 일정을 추가했어요.`);
+    }
+    if (path === "/admin/events/delete") {
+      await env.DB.prepare("DELETE FROM events WHERE id = ?").bind(Number(f.get("id"))).run();
+      return adminPage(env, user, "", "일정을 지웠어요.");
     }
     if (path === "/admin/refresh") {
       const log = await updateAll(env, true);
